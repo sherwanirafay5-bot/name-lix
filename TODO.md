@@ -34,3 +34,9 @@
 - A global Voice on/Voice off control persists the preference in browser storage.
 - The user can press the microphone control, grant browser permission, speak a message, and see the transcript appear in the composer.
 - The interface shows clear loading, listening, unsupported-browser, permission, and playback-error feedback.
+
+## [x] Live voice conversation mode
+- A separate Live voice control starts a turn-taking voice conversation without removing text chat or the original microphone-to-composer dictation flow.
+- Browser speech recognition captures one spoken turn, submits it automatically, and displays the transcript as a normal user message.
+- The connected ElevenLabs Bella voice speaks the assistant response, then the microphone automatically resumes listening for the next turn.
+- The live mode shows Listening, Thinking, and Speaking states and can be stopped at any time.

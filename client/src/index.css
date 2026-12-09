@@ -337,6 +337,10 @@
 .voice-toggle svg { width: 14px; height: 14px; }
 .voice-toggle.active { color: #5b9076; }
 .voice-toggle.active:hover { color: #3f765d; background: rgba(91, 144, 118, 0.09); }
+.live-voice-toggle { color: #918675; font-size: 10px; letter-spacing: 0.05em; text-transform: uppercase; }
+.live-voice-toggle svg { width: 14px; height: 14px; }
+.live-voice-toggle.active { color: #e4572e; background: rgba(228, 87, 46, 0.08); }
+.live-voice-toggle.active:hover { color: #bd3d28; background: rgba(228, 87, 46, 0.12); }
 
 .message-speak {
   display: inline-flex;
@@ -364,14 +368,25 @@
 .mic-button.listening { color: #fffaf3; background: #5b9076; box-shadow: 0 4px 12px rgba(91, 144, 118, 0.24); animation: mic-pulse 1.5s ease-in-out infinite; }
 .send-loader { animation: spin 900ms linear infinite; }
 
+.live-voice-status { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 11px; color: #8c7e6c; font-size: 11px; line-height: 1.4; }
+.live-voice-status.thinking { color: #9b6c5d; }
+.live-voice-status.speaking { color: #cb4724; }
+.live-voice-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 999px; background: #5b9076; box-shadow: 0 0 0 4px rgba(91, 144, 118, 0.12); animation: live-dot 1.25s ease-in-out infinite; }
+.live-voice-status.thinking .live-voice-dot { background: #c58a54; box-shadow: 0 0 0 4px rgba(197, 138, 84, 0.12); }
+.live-voice-status.speaking .live-voice-dot { background: #e4572e; box-shadow: 0 0 0 4px rgba(228, 87, 46, 0.12); }
+.live-voice-status button { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 3px; }
+
 @keyframes mic-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(91, 144, 118, 0.25); } 50% { box-shadow: 0 0 0 6px rgba(91, 144, 118, 0.08); } }
 @keyframes spin { to { transform: rotate(360deg); } }
+@keyframes live-dot { 0%, 100% { opacity: 0.45; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.05); } }
 
 @media (max-width: 700px) {
   .workspace-header { gap: 10px; }
   .header-actions { margin-left: auto; }
   .voice-toggle { padding: 0 5px; }
   .voice-toggle span { display: none; }
+  .live-voice-toggle { padding: 0 5px; }
+  .live-voice-toggle span { display: none; }
   .header-actions .clear-button { padding: 0 4px; }
   .composer-hint { max-width: 145px; }
   .voice-error, .listen-error { margin-left: 0; text-align: center; }

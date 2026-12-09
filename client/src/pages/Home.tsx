@@ -6,6 +6,7 @@ import {
   ArrowUp,
   Check,
   CornerDownLeft,
+  Headphones,
   Loader2,
   Mic,
   MicOff,
@@ -29,6 +30,7 @@ type ChatMessage = {
 };
 
 type ChatInputMessage = Pick<ChatMessage, "role" | "content">;
+type LivePhase = "off" | "listening" | "thinking" | "speaking";
 type SpeechRecognitionLike = {
   continuous: boolean;
   interimResults: boolean;
@@ -102,11 +104,25 @@ export default function Home() {
   const [speechError, setSpeechError] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
   const [listenError, setListenError] = useState<string | null>(null);
+  const [livePhase, setLivePhase] = useState<LivePhase>("off");
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const messagesRef = useRef<ChatMessage[]>([initialMessage]);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const liveRecognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const liveModeRef = useRef(false);
+  const livePhaseRef = useRef<LivePhase>("off");
+  const liveRestartTimerRef = useRef<number | null>(null);
+
+  messagesRef.current = messages;
+
+  const setLivePhaseValue = (phase: LivePhase) => {
+    livePhaseRef.current = phase;
+    setLivePhase(phase);
+  };
 
   const stopSpeaking = () => {
     audioRef.current?.pause();
@@ -116,7 +132,7 @@ export default function Home() {
     setSpeakingId(null);
   };
 
-  const speakText = async (text: string, messageId: string) => {
+  const speakText = async (text: string, messageId: string, onFinished?: () => void) => {
     stopSpeaking();
     setSpeechError(null);
     setSpeakingId(messageId);
@@ -133,23 +149,41 @@ export default function Home() {
       audioUrlRef.current = url;
       const audio = new Audio(url);
       audioRef.current = audio;
-      audio.onended = stopSpeaking;
+      audio.onended = () => {
+        stopSpeaking();
+        onFinished?.();
+      };
       audio.onerror = () => {
         setSpeechError("I couldn't play that voice response.");
         stopSpeaking();
+        onFinished?.();
       };
       await audio.play();
     } catch {
       setSpeechError("Voice response unavailable. You can still read the message.");
       stopSpeaking();
+      onFinished?.();
     }
+  };
+
+  const stopLiveVoice = () => {
+    liveModeRef.current = false;
+    if (liveRestartTimerRef.current !== null) window.clearTimeout(liveRestartTimerRef.current);
+    liveRestartTimerRef.current = null;
+    liveRecognitionRef.current?.stop();
+    liveRecognitionRef.current = null;
+    setLivePhaseValue("off");
+    stopSpeaking();
   };
 
   const toggleVoice = () => {
     const next = !voiceEnabled;
     setVoiceEnabled(next);
     localStorage.setItem(VOICE_PREF_KEY, String(next));
-    if (!next) stopSpeaking();
+    if (!next) {
+      stopSpeaking();
+      if (liveModeRef.current) stopLiveVoice();
+    }
   };
 
   const stopListening = () => {
@@ -195,6 +229,83 @@ export default function Home() {
     recognition.start();
   };
 
+  const startLiveListening = () => {
+    if (!liveModeRef.current || livePhaseRef.current !== "listening") return;
+
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Recognition) {
+      setLiveError("Live voice is not supported in this browser. Try Chrome or Edge.");
+      stopLiveVoice();
+      return;
+    }
+
+    const recognition = new Recognition();
+    let submitted = false;
+    recognition.lang = "en-US";
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.onresult = event => {
+      let transcript = "";
+      let finalTranscript = "";
+      for (let index = 0; index < event.results.length; index += 1) {
+        const phrase = event.results[index][0].transcript;
+        transcript += phrase;
+        if (event.results[index].isFinal) finalTranscript += phrase;
+      }
+      if (transcript.trim()) setDraft(transcript);
+      if (finalTranscript.trim() && !submitted) {
+        submitted = true;
+        setLivePhaseValue("thinking");
+        window.setTimeout(() => sendMessage(finalTranscript), 0);
+        recognition.stop();
+      }
+    };
+    recognition.onerror = event => {
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        setLiveError("Microphone permission was blocked.");
+        stopLiveVoice();
+        return;
+      }
+      if (liveModeRef.current && !submitted) {
+        scheduleLiveListening(350);
+      }
+    };
+    recognition.onend = () => {
+      liveRecognitionRef.current = null;
+      if (liveModeRef.current && !submitted && livePhaseRef.current === "listening") {
+        scheduleLiveListening(250);
+      }
+    };
+    liveRecognitionRef.current = recognition;
+    setLiveError(null);
+    recognition.start();
+  };
+
+  const scheduleLiveListening = (delay: number) => {
+    if (!liveModeRef.current || livePhaseRef.current !== "listening") return;
+    if (liveRestartTimerRef.current !== null) window.clearTimeout(liveRestartTimerRef.current);
+    liveRestartTimerRef.current = window.setTimeout(() => {
+      liveRestartTimerRef.current = null;
+      startLiveListening();
+    }, delay);
+  };
+
+  const startLiveVoice = () => {
+    if (liveModeRef.current) {
+      stopLiveVoice();
+      return;
+    }
+    if (isListening) stopListening();
+    if (!voiceEnabled) {
+      setVoiceEnabled(true);
+      localStorage.setItem(VOICE_PREF_KEY, "true");
+    }
+    liveModeRef.current = true;
+    setLiveError(null);
+    setLivePhaseValue("listening");
+    startLiveListening();
+  };
+
   const completion = trpc.chat.complete.useMutation({
     onSuccess: result => {
       const nextId = makeId();
@@ -204,12 +315,22 @@ export default function Home() {
       ]);
       setRetryPayload(null);
       setErrorMessage(null);
-      if (voiceEnabled) {
-        window.setTimeout(() => void speakText(result.content, nextId), 80);
+      if (voiceEnabled || liveModeRef.current) {
+        if (liveModeRef.current) setLivePhaseValue("speaking");
+        window.setTimeout(() => void speakText(result.content, nextId, () => {
+          if (liveModeRef.current) {
+            setLivePhaseValue("listening");
+            scheduleLiveListening(220);
+          }
+        }), 80);
       }
     },
     onError: error => {
       setErrorMessage(error.message || "Something went wrong. Please retry.");
+      if (liveModeRef.current) {
+        setLivePhaseValue("listening");
+        scheduleLiveListening(900);
+      }
     },
   });
 
@@ -218,7 +339,9 @@ export default function Home() {
     setVoiceEnabled(getStoredVoicePreference());
     setHydrated(true);
     return () => {
+      liveModeRef.current = false;
       recognitionRef.current?.stop();
+      liveRecognitionRef.current?.stop();
       audioRef.current?.pause();
       if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
     };
@@ -249,7 +372,7 @@ export default function Home() {
     if (!trimmed || completion.isPending) return;
 
     const nextMessages = [
-      ...messages,
+      ...messagesRef.current,
       { id: makeId(), role: "user" as const, content: trimmed },
     ];
     const payload = nextMessages
@@ -264,11 +387,13 @@ export default function Home() {
 
   const clearChat = () => {
     if (completion.isPending) return;
+    if (liveModeRef.current) stopLiveVoice();
     stopSpeaking();
     setMessages([initialMessage]);
     setDraft("");
     setErrorMessage(null);
     setSpeechError(null);
+    setLiveError(null);
     setRetryPayload(null);
     localStorage.removeItem(STORAGE_KEY);
     requestAnimationFrame(() => textareaRef.current?.focus());
@@ -313,6 +438,17 @@ export default function Home() {
             >
               {voiceEnabled ? <Volume2 /> : <VolumeX />}
               <span>{voiceEnabled ? "Voice on" : "Voice off"}</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className={`live-voice-toggle ${livePhase !== "off" ? "active" : ""}`}
+              onClick={startLiveVoice}
+              aria-pressed={livePhase !== "off"}
+              aria-label={livePhase !== "off" ? "Stop live voice conversation" : "Start live voice conversation"}
+            >
+              <Headphones />
+              <span>{livePhase === "listening" ? "Listening" : livePhase === "thinking" ? "Thinking" : livePhase === "speaking" ? "Speaking" : "Live voice"}</span>
             </Button>
             <Button variant="ghost" size="sm" className="clear-button" onClick={clearChat} disabled={completion.isPending || messages.length <= 1} aria-label="Clear conversation">
               <Trash2 /><span>Clear</span>
@@ -384,7 +520,7 @@ export default function Home() {
             <div className="composer-footer">
               <div className="composer-hint"><CornerDownLeft /><span>Enter to send</span><span className="hint-divider">•</span><span>Shift + Enter for a new line</span></div>
               <div className="composer-actions">
-                <Button variant="ghost" size="icon" className={`mic-button ${isListening ? "listening" : ""}`} onClick={startListening} disabled={completion.isPending} aria-pressed={isListening} aria-label={isListening ? "Stop listening" : "Speak your message"}>
+                <Button variant="ghost" size="icon" className={`mic-button ${isListening ? "listening" : ""}`} onClick={startListening} disabled={completion.isPending || livePhase !== "off"} aria-pressed={isListening} aria-label={isListening ? "Stop listening" : "Speak your message"}>
                   {isListening ? <MicOff /> : <Mic />}
                 </Button>
                 <Button className="send-button" size="icon" onClick={() => sendMessage()} disabled={!draft.trim() || completion.isPending} aria-label="Send message">
@@ -393,8 +529,16 @@ export default function Home() {
               </div>
             </div>
           </div>
+          {livePhase !== "off" && (
+            <div className={`live-voice-status ${livePhase}`} role="status" aria-live="polite">
+              <span className="live-voice-dot" />
+              <span>{livePhase === "listening" ? "Lix sun raha hai — bolo" : livePhase === "thinking" ? "Lix soch raha hai…" : "Lix jawab de raha hai…"}</span>
+              <button type="button" onClick={stopLiveVoice}>Stop live voice</button>
+            </div>
+          )}
           <div className="privacy-note"><ShieldCheck /><span>Voice uses ElevenLabs. Mic input stays in your browser.</span></div>
           {listenError && <div className="listen-error" role="status">{listenError}</div>}
+          {liveError && <div className="listen-error" role="status">{liveError}</div>}
         </div>
       </section>
     </main>
