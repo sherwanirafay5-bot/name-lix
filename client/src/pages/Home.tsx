@@ -6,14 +6,21 @@ import {
   ArrowUp,
   Check,
   CornerDownLeft,
+  Loader2,
+  Mic,
+  MicOff,
   RotateCcw,
   ShieldCheck,
   Sparkles,
+  Square,
   Trash2,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 const STORAGE_KEY = "name-lix-conversation";
+const VOICE_PREF_KEY = "name-lix-voice-enabled";
 
 type ChatMessage = {
   id: string;
@@ -22,6 +29,24 @@ type ChatMessage = {
 };
 
 type ChatInputMessage = Pick<ChatMessage, "role" | "content">;
+type SpeechRecognitionLike = {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+};
+type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
+
+declare global {
+  interface Window {
+    SpeechRecognition?: SpeechRecognitionConstructor;
+    webkitSpeechRecognition?: SpeechRecognitionConstructor;
+  }
+}
 
 const initialMessage: ChatMessage = {
   id: "welcome",
@@ -46,14 +71,23 @@ function getStoredMessages(): ChatMessage[] {
     if (!stored) return [initialMessage];
     const parsed = JSON.parse(stored) as ChatMessage[];
     if (!Array.isArray(parsed) || parsed.length === 0) return [initialMessage];
-    return parsed.filter(
+    const valid = parsed.filter(
       message =>
         (message.role === "user" || message.role === "assistant") &&
         typeof message.content === "string" &&
         message.content.length > 0
     );
+    return valid.length > 0 ? valid : [initialMessage];
   } catch {
     return [initialMessage];
+  }
+}
+
+function getStoredVoicePreference() {
+  try {
+    return localStorage.getItem(VOICE_PREF_KEY) !== "false";
+  } catch {
+    return true;
   }
 }
 
@@ -63,17 +97,116 @@ export default function Home() {
   const [hydrated, setHydrated] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [retryPayload, setRetryPayload] = useState<ChatInputMessage[] | null>(null);
+  const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const [speechError, setSpeechError] = useState<string | null>(null);
+  const [isListening, setIsListening] = useState(false);
+  const [listenError, setListenError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+
+  const stopSpeaking = () => {
+    audioRef.current?.pause();
+    audioRef.current = null;
+    if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+    audioUrlRef.current = null;
+    setSpeakingId(null);
+  };
+
+  const speakText = async (text: string, messageId: string) => {
+    stopSpeaking();
+    setSpeechError(null);
+    setSpeakingId(messageId);
+
+    try {
+      const response = await fetch("/api/speech/synthesize", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      if (!response.ok) throw new Error("Voice service unavailable");
+
+      const url = URL.createObjectURL(await response.blob());
+      audioUrlRef.current = url;
+      const audio = new Audio(url);
+      audioRef.current = audio;
+      audio.onended = stopSpeaking;
+      audio.onerror = () => {
+        setSpeechError("I couldn't play that voice response.");
+        stopSpeaking();
+      };
+      await audio.play();
+    } catch {
+      setSpeechError("Voice response unavailable. You can still read the message.");
+      stopSpeaking();
+    }
+  };
+
+  const toggleVoice = () => {
+    const next = !voiceEnabled;
+    setVoiceEnabled(next);
+    localStorage.setItem(VOICE_PREF_KEY, String(next));
+    if (!next) stopSpeaking();
+  };
+
+  const stopListening = () => {
+    recognitionRef.current?.stop();
+    recognitionRef.current = null;
+    setIsListening(false);
+  };
+
+  const startListening = () => {
+    if (isListening) {
+      stopListening();
+      return;
+    }
+
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Recognition) {
+      setListenError("Microphone dictation is not supported in this browser. Try Chrome or Edge.");
+      return;
+    }
+
+    setListenError(null);
+    const recognition = new Recognition();
+    recognition.lang = "en-US";
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.onresult = event => {
+      let transcript = "";
+      for (let index = 0; index < event.results.length; index += 1) {
+        transcript += event.results[index][0].transcript;
+      }
+      setDraft(transcript);
+    };
+    recognition.onerror = event => {
+      setListenError(event.error === "not-allowed" ? "Microphone permission was blocked." : "I couldn't hear that. Please try again.");
+      setIsListening(false);
+    };
+    recognition.onend = () => {
+      recognitionRef.current = null;
+      setIsListening(false);
+    };
+    recognitionRef.current = recognition;
+    setIsListening(true);
+    recognition.start();
+  };
 
   const completion = trpc.chat.complete.useMutation({
     onSuccess: result => {
+      const nextId = makeId();
       setMessages(current => [
         ...current,
-        { id: makeId(), role: "assistant", content: result.content },
+        { id: nextId, role: "assistant", content: result.content },
       ]);
       setRetryPayload(null);
       setErrorMessage(null);
+      if (voiceEnabled) {
+        window.setTimeout(() => void speakText(result.content, nextId), 80);
+      }
     },
     onError: error => {
       setErrorMessage(error.message || "Something went wrong. Please retry.");
@@ -82,7 +215,13 @@ export default function Home() {
 
   useEffect(() => {
     setMessages(getStoredMessages());
+    setVoiceEnabled(getStoredVoicePreference());
     setHydrated(true);
+    return () => {
+      recognitionRef.current?.stop();
+      audioRef.current?.pause();
+      if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -115,10 +254,7 @@ export default function Home() {
     ];
     const payload = nextMessages
       .filter(message => message.id !== "welcome")
-      .map(({ role, content: messageContent }) => ({
-        role,
-        content: messageContent,
-      }));
+      .map(({ role, content: messageContent }) => ({ role, content: messageContent }));
 
     setMessages(nextMessages);
     setDraft("");
@@ -128,9 +264,11 @@ export default function Home() {
 
   const clearChat = () => {
     if (completion.isPending) return;
+    stopSpeaking();
     setMessages([initialMessage]);
     setDraft("");
     setErrorMessage(null);
+    setSpeechError(null);
     setRetryPayload(null);
     localStorage.removeItem(STORAGE_KEY);
     requestAnimationFrame(() => textareaRef.current?.focus());
@@ -147,42 +285,39 @@ export default function Home() {
     <main className="paper-shell">
       <aside className="brand-rail">
         <div>
-          <div className="wordmark" aria-label="name.lix">
-            <span>name</span><b>.</b><span>lix</span>
-          </div>
+          <div className="wordmark" aria-label="name.lix"><span>name</span><b>.</b><span>lix</span></div>
           <p className="rail-kicker">Personal AI workspace</p>
         </div>
-
         <div className="rail-bottom">
           <div className="rail-rule" />
-          <div className="rail-status">
-            <span className="status-dot" />
-            <span>Ready for a thought</span>
-          </div>
+          <div className="rail-status"><span className="status-dot" /><span>Ready for a thought</span></div>
           <p className="rail-note">Your conversation stays in this browser.</p>
         </div>
       </aside>
 
       <section className="chat-workspace" aria-label="name.lix chat">
         <header className="workspace-header">
-          <div className="mobile-wordmark wordmark" aria-label="name.lix">
-            <span>name</span><b>.</b><span>lix</span>
-          </div>
+          <div className="mobile-wordmark wordmark" aria-label="name.lix"><span>name</span><b>.</b><span>lix</span></div>
           <div className="header-copy">
             <p className="eyebrow">Conversation {userMessageCount > 0 ? `/${String(userMessageCount).padStart(2, "0")}` : "/new"}</p>
             <h1>A clear place to think.</h1>
           </div>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="clear-button"
-            onClick={clearChat}
-            disabled={completion.isPending || messages.length <= 1}
-            aria-label="Clear conversation"
-          >
-            <Trash2 />
-            <span>Clear</span>
-          </Button>
+          <div className="header-actions">
+            <Button
+              variant="ghost"
+              size="sm"
+              className={`voice-toggle ${voiceEnabled ? "active" : ""}`}
+              onClick={toggleVoice}
+              aria-pressed={voiceEnabled}
+              aria-label={voiceEnabled ? "Turn spoken responses off" : "Turn spoken responses on"}
+            >
+              {voiceEnabled ? <Volume2 /> : <VolumeX />}
+              <span>{voiceEnabled ? "Voice on" : "Voice off"}</span>
+            </Button>
+            <Button variant="ghost" size="sm" className="clear-button" onClick={clearChat} disabled={completion.isPending || messages.length <= 1} aria-label="Clear conversation">
+              <Trash2 /><span>Clear</span>
+            </Button>
+          </div>
         </header>
 
         <div className="conversation-scroll">
@@ -193,23 +328,12 @@ export default function Home() {
                 <div>
                   <p className="eyebrow">name.lix / ready</p>
                   <h2>Ask anything. Keep the useful parts.</h2>
-                  <p className="welcome-copy">
-                    Start with a question, a rough idea, or a blank page. I’ll help you find the next clear step.
-                  </p>
+                  <p className="welcome-copy">Start with a question, a rough idea, or a blank page. I’ll help you find the next clear step.</p>
                 </div>
                 <div className="suggestion-list">
                   {suggestions.map(suggestion => (
-                    <button
-                      type="button"
-                      className="suggestion-chip"
-                      key={suggestion}
-                      onClick={() => {
-                        setDraft(suggestion);
-                        requestAnimationFrame(() => textareaRef.current?.focus());
-                      }}
-                    >
-                      {suggestion}
-                      <ArrowUp />
+                    <button type="button" className="suggestion-chip" key={suggestion} onClick={() => { setDraft(suggestion); requestAnimationFrame(() => textareaRef.current?.focus()); }}>
+                      {suggestion}<ArrowUp />
                     </button>
                   ))}
                 </div>
@@ -220,16 +344,16 @@ export default function Home() {
               {messages.map(message => (
                 <article className={`message-row ${message.role}`} key={message.id}>
                   <div className="message-meta">
-                    <span className={`message-avatar ${message.role}`}>
-                      {message.role === "assistant" ? <Sparkles /> : "You"}
-                    </span>
+                    <span className={`message-avatar ${message.role}`}>{message.role === "assistant" ? <Sparkles /> : "You"}</span>
                     <span>{message.role === "assistant" ? "name.lix" : "You"}</span>
                   </div>
                   <div className="message-bubble">
-                    {message.role === "assistant" ? (
-                      <Streamdown>{message.content}</Streamdown>
-                    ) : (
-                      <p>{message.content}</p>
+                    {message.role === "assistant" ? <Streamdown>{message.content}</Streamdown> : <p>{message.content}</p>}
+                    {message.role === "assistant" && message.id !== "welcome" && (
+                      <button type="button" className={`message-speak ${speakingId === message.id ? "speaking" : ""}`} onClick={() => speakingId === message.id ? stopSpeaking() : void speakText(message.content, message.id)} aria-label={speakingId === message.id ? "Stop speaking" : "Speak this response"}>
+                        {speakingId === message.id ? <Square /> : <Volume2 />}
+                        <span>{speakingId === message.id ? "Stop" : "Listen"}</span>
+                      </button>
                     )}
                   </div>
                 </article>
@@ -237,33 +361,18 @@ export default function Home() {
 
               {completion.isPending && (
                 <article className="message-row assistant pending-row" aria-live="polite">
-                  <div className="message-meta">
-                    <span className="message-avatar assistant"><Sparkles /></span>
-                    <span>name.lix</span>
-                  </div>
-                  <div className="message-bubble thinking-bubble">
-                    <span className="thinking-label">Thinking</span>
-                    <span className="thinking-dots" aria-hidden="true"><i /><i /><i /></span>
-                  </div>
+                  <div className="message-meta"><span className="message-avatar assistant"><Sparkles /></span><span>name.lix</span></div>
+                  <div className="message-bubble thinking-bubble"><span className="thinking-label">Thinking</span><span className="thinking-dots" aria-hidden="true"><i /><i /><i /></span></div>
                 </article>
               )}
 
               {errorMessage && !completion.isPending && (
                 <div className="error-card" role="alert">
-                  <div>
-                    <p className="error-title">That turn didn’t land.</p>
-                    <p className="error-copy">{errorMessage}</p>
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => retryPayload && submitMessages(retryPayload)}
-                    disabled={!retryPayload}
-                  >
-                    <RotateCcw /> Retry
-                  </Button>
+                  <div><p className="error-title">That turn didn’t land.</p><p className="error-copy">{errorMessage}</p></div>
+                  <Button variant="outline" size="sm" onClick={() => retryPayload && submitMessages(retryPayload)} disabled={!retryPayload}><RotateCcw /> Retry</Button>
                 </div>
               )}
+              {speechError && <p className="voice-error" role="status">{speechError}</p>}
               <div ref={bottomRef} />
             </div>
           </div>
@@ -271,38 +380,21 @@ export default function Home() {
 
         <div className="composer-wrap">
           <div className="composer-card">
-            <Textarea
-              ref={textareaRef}
-              value={draft}
-              onChange={event => setDraft(event.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder="Write a message…"
-              aria-label="Message name.lix"
-              disabled={completion.isPending}
-              rows={1}
-              className="composer-input"
-            />
+            <Textarea ref={textareaRef} value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={handleKeyDown} placeholder={isListening ? "Listening… speak now" : "Write or speak a message…"} aria-label="Message name.lix" disabled={completion.isPending} rows={1} className="composer-input" />
             <div className="composer-footer">
-              <div className="composer-hint">
-                <CornerDownLeft />
-                <span>Enter to send</span>
-                <span className="hint-divider">•</span>
-                <span>Shift + Enter for a new line</span>
+              <div className="composer-hint"><CornerDownLeft /><span>Enter to send</span><span className="hint-divider">•</span><span>Shift + Enter for a new line</span></div>
+              <div className="composer-actions">
+                <Button variant="ghost" size="icon" className={`mic-button ${isListening ? "listening" : ""}`} onClick={startListening} disabled={completion.isPending} aria-pressed={isListening} aria-label={isListening ? "Stop listening" : "Speak your message"}>
+                  {isListening ? <MicOff /> : <Mic />}
+                </Button>
+                <Button className="send-button" size="icon" onClick={() => sendMessage()} disabled={!draft.trim() || completion.isPending} aria-label="Send message">
+                  {completion.isPending ? <Loader2 className="send-loader" /> : <ArrowUp />}
+                </Button>
               </div>
-              <Button
-                className="send-button"
-                size="icon"
-                onClick={() => sendMessage()}
-                disabled={!draft.trim() || completion.isPending}
-                aria-label="Send message"
-              >
-                {completion.isPending ? <Check className="send-check" /> : <ArrowUp />}
-              </Button>
             </div>
           </div>
-          <div className="privacy-note">
-            <ShieldCheck /> <span>Private by default. Saved locally in your browser.</span>
-          </div>
+          <div className="privacy-note"><ShieldCheck /><span>Voice uses ElevenLabs. Mic input stays in your browser.</span></div>
+          {listenError && <div className="listen-error" role="status">{listenError}</div>}
         </div>
       </section>
     </main>

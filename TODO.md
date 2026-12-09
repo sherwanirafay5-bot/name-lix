@@ -25,3 +25,12 @@
 - `GET /manus-routes.json` declares the single `/` route.
 - TypeScript diagnostics pass and the configured development server listens on the project runtime port.
 - The project is saved as a managed checkpoint after the implementation is verified.
+
+
+## [x] Voice input and spoken output
+- The assistant can speak each new response using the connected ElevenLabs voice `Bella - Professional, Bright, Warm`.
+- ElevenLabs credentials remain server-side in the protected project environment and are never sent to the browser.
+- The user can replay or stop any assistant response with a per-message Listen/Stop control.
+- A global Voice on/Voice off control persists the preference in browser storage.
+- The user can press the microphone control, grant browser permission, speak a message, and see the transcript appear in the composer.
+- The interface shows clear loading, listening, unsupported-browser, permission, and playback-error feedback.

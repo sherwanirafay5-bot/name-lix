@@ -68,3 +68,10 @@ Vermilion `#E4572E` — a warm red-orange that feels like a pencil mark on paper
 ## Backend and serving
 
 The existing Express/tRPC server remains the application server. `chat.complete` accepts a bounded list of text-only messages, strips unsupported roles, applies the name.lix system prompt, calls the managed LLM helper server-side, and returns a non-empty assistant response or a useful error. The project stays server-only with no database because browser history is the requested persistence layer.
+
+
+## Voice extension
+
+ElevenLabs provides assistant speech through `POST /api/speech/synthesize`. The Express server validates and bounds the text, calls the ElevenLabs text-to-speech endpoint with the fixed Bella voice, and returns `audio/mpeg`. The ElevenLabs API key is a protected project secret and never enters client code. The browser creates a temporary object URL, plays it through an HTMLAudioElement, and revokes the URL on completion or stop.
+
+Listening uses the browser Web Speech API so microphone audio remains in the browser. The UI handles permission errors and unsupported browsers, places interim/final transcript text in the existing composer, and preserves the normal Enter-to-send flow. Voice playback can be enabled or disabled globally and overridden per assistant message.
